@@ -1,6 +1,7 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { commissionPercentForCount, computeCommissions, fetchCommissionSales, monthKey, nextTier, type CommissionSale } from "@/lib/commission";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,6 +64,11 @@ const emptyCustomerForm = { name: "", phone: "", cpf: "", address: "", email: ""
 
 const Vendas = () => {
   const { user, userRole, activeStoreId, setActiveStoreId } = useAuth();
+  const [commissionSales, setCommissionSales] = useState<CommissionSale[]>([]);
+  const commissionResult = useMemo(() => computeCommissions(commissionSales), [commissionSales]);
+  /** Comissão da venda já registrada (faixa mensal atual); cai no valor gravado se ainda não carregou. */
+  const saleCommission = (sale: { id: string; commission_value: number | null }) =>
+    commissionResult.bySale.get(sale.id)?.value ?? Number(sale.commission_value || 0);
   const [sales, setSales] = useState<Sale[]>([]);
   const [products, setProducts] = useState<Tables<"products">[]>([]);
   const [accessories, setAccessories] = useState<Accessory[]>([]);
@@ -159,7 +165,7 @@ const Vendas = () => {
       accountsQuery = accountsQuery.eq("store_id", activeStoreId);
     }
 
-    const [salesRes, productsRes, storesRes, accRes, pdvRes, profilesRes, customersRes, accountsRes, currentRoleRes] = await Promise.all([
+    const [salesRes, productsRes, storesRes, accRes, pdvRes, profilesRes, customersRes, accountsRes] = await Promise.all([
       salesQuery.order("created_at", { ascending: false }),
       productsQuery,
       supabase.from("stores").select("*"),
@@ -167,19 +173,8 @@ const Vendas = () => {
       pdvQuery.order("created_at", { ascending: false }),
       supabase.from("profiles").select("*"),
       supabase.from("customers").select("*").order("name"),
-      accountsQuery,
-      supabase.from("user_roles").select("commission_sales_percent, commission_on_sales").eq("user_id", user?.id).maybeSingle()
+      accountsQuery
     ]);
-
-    let userCommPercent = "10";
-    if (currentRoleRes?.data) {
-      const data = currentRoleRes.data as any;
-      if (data.commission_on_sales === false) {
-        userCommPercent = "0";
-      } else {
-        userCommPercent = String(data.commission_sales_percent ?? 10);
-      }
-    }
 
     setSales((salesRes.data as unknown as Sale[]) ?? []);
     setProducts(productsRes.data ?? []);
@@ -190,9 +185,8 @@ const Vendas = () => {
     setCustomers(customersRes.data ?? []);
     setBankAccounts(accountsRes.data ?? []);
     
-    // Atualizar valor inicial do form com a comissão do usuário logado
-    setForm(prev => ({ ...prev, commission_percent: userCommPercent }));
-    setCurrentUserCommissionPercent(userCommPercent);
+    // Comissão por faixa mensal: precisa de TODAS as vendas (todas as lojas) de cada vendedor no mês
+    try { setCommissionSales(await fetchCommissionSales()); } catch (e) { console.error("Erro ao carregar vendas p/ comissão", e); }
 
     setLoading(false);
   };
@@ -331,7 +325,12 @@ const Vendas = () => {
   const totalPayment = (form.has_trade_in ? tradeInVal : 0) + cashVal + cardVal + pixVal;
   const remaining = salePriceAfterDiscount - totalPayment;
   const profit = selectedProduct ? salePriceAfterDiscount - Number(selectedProduct.cost_price) : 0;
-  const commissionPercent = parseFloat(form.commission_percent) || 0;
+  // Faixa automática: conta os celulares do vendedor no mês da venda, incluindo esta
+  const commissionMonth = monthKey(form.retro_date ? new Date(form.retro_date + "T12:00:00") : new Date());
+  const sellerMonthCount = commissionSales.filter(s => s.seller === user?.id && monthKey(s.createdAt) === commissionMonth).length;
+  const projectedCount = sellerMonthCount + 1;
+  const commissionPercent = commissionPercentForCount(projectedCount);
+  const commissionNext = nextTier(projectedCount);
   const commissionValue = Math.max(0, (profit * commissionPercent) / 100);
 
   const cartTotal = cart.reduce((s, i) => s + i.price * i.qty, 0);
@@ -353,10 +352,9 @@ const Vendas = () => {
   const filteredAcc = accessories.filter(a => a.name.toLowerCase().includes(accSearch.toLowerCase()) || (a.brand && a.brand.toLowerCase().includes(accSearch.toLowerCase())));
 
   // Guarda comissão carregada do usuário atual
-  const [currentUserCommissionPercent, setCurrentUserCommissionPercent] = useState("10");
 
   const resetForm = () => {
-    setForm({ product_id: "", sale_price: "", has_trade_in: false, trade_in_device_name: "", trade_in_device_brand: "iPhone", trade_in_device_model: "", trade_in_device_imei: "", trade_in_value: "", payment_cash: "", payment_card: "", payment_pix: "", notes: "", commission_percent: currentUserCommissionPercent, discount: "0", warranty_days: "90", installments: "1", destination_account_id: "", retro_date: "" });
+    setForm({ product_id: "", sale_price: "", has_trade_in: false, trade_in_device_name: "", trade_in_device_brand: "iPhone", trade_in_device_model: "", trade_in_device_imei: "", trade_in_value: "", payment_cash: "", payment_card: "", payment_pix: "", notes: "", commission_percent: "0", discount: "0", warranty_days: "90", installments: "1", destination_account_id: "", retro_date: "" });
     clearCustomer();
   };
   const resetPdv = () => { setCart([]); setPdvPayment({ cash: "", card: "", pix: "", customer: "", cpfCnpj: "", store_id: activeStoreId || "" }); setAccSearch(""); };
@@ -657,10 +655,7 @@ const Vendas = () => {
     const salePriceAfterDiscount = Number(sale.sale_price) - (Number(sale.discount) || 0);
     const profit = salePriceAfterDiscount - cost;
     
-    let commPercent = "0";
-    if (profit > 0 && sale.commission_value) {
-      commPercent = ((Number(sale.commission_value) * 100) / profit).toFixed(1);
-    }
+    const commPercent = String(commissionResult.bySale.get(sale.id)?.percent ?? 0);
 
     setEditForm({
       sale_price: sale.sale_price.toString(),
@@ -1478,18 +1473,11 @@ const Vendas = () => {
                     </Select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-xs flex items-center gap-1">
-                      <Percent className="h-3 w-3" /> Comissão (%)
-                      {userRole === "vendedor" && <span className="ml-1 text-[9px] text-muted-foreground font-normal">(somente admin)</span>}
-                    </Label>
-                    {userRole === "vendedor" ? (
-                      <div className="h-10 rounded-md border border-border bg-muted/40 flex items-center px-3 text-sm text-muted-foreground gap-2 cursor-not-allowed">
-                        <Shield className="h-3.5 w-3.5 shrink-0" />
-                        <span>{form.commission_percent}% — definido pelo admin</span>
-                      </div>
-                    ) : (
-                      <Input type="number" step="0.5" min="0" max="100" value={form.commission_percent} onChange={e => setForm({ ...form, commission_percent: e.target.value })} className="h-10" />
-                    )}
+                    <Label className="text-xs flex items-center gap-1"><Percent className="h-3 w-3" /> Comissão (%)</Label>
+                    <div className="h-10 rounded-md border border-border bg-muted/40 flex items-center px-3 text-sm text-muted-foreground gap-2 cursor-not-allowed">
+                      <Shield className="h-3.5 w-3.5 shrink-0" />
+                      <span>{commissionPercent}% — faixa automática ({projectedCount}º celular do mês)</span>
+                    </div>
                   </div>
                 </div>
 
@@ -1498,6 +1486,11 @@ const Vendas = () => {
                     <span className="text-muted-foreground">Comissão calculada</span>
                     <span className="font-bold text-primary">{formatCurrency(commissionValue)}</span>
                   </div>
+                )}
+                {commissionNext && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Faltam {commissionNext.missing} celular(es) neste mês para a faixa de {commissionNext.percent}% — o percentual passa a valer sobre o lucro de todas as vendas do mês.
+                  </p>
                 )}
 
                 <div className="space-y-1.5">
@@ -1675,7 +1668,7 @@ const Vendas = () => {
                     <p className="font-display font-bold text-sm text-primary">{formatCurrency(Number(sale.sale_price))}</p>
                     {Number(sale.discount) > 0 && <p className="text-[10px] text-yellow-500">-{formatCurrency(Number(sale.discount))}</p>}
                     {sale.has_trade_in && sale.trade_in_value && <p className="text-[10px] text-muted-foreground">Troca: {formatCurrency(Number(sale.trade_in_value))}</p>}
-                    {Number(sale.commission_value) > 0 && <p className="text-[10px] text-yellow-500">Comissão: {formatCurrency(Number(sale.commission_value))}</p>}
+                    {saleCommission(sale) > 0 && <p className="text-[10px] text-yellow-500">Comissão: {formatCurrency(saleCommission(sale))}</p>}
                   </div>
                 </div>
               </CardContent>
@@ -1787,10 +1780,10 @@ const Vendas = () => {
                         <span className="font-medium">Total pago</span>
                         <span className="font-bold">{formatCurrency(totalPaid)}</span>
                       </div>
-                      {Number(selectedViewSale.commission_value) > 0 && (
+                      {saleCommission(selectedViewSale) > 0 && (
                         <div className="flex justify-between text-xs">
                           <span className="flex items-center gap-1 text-muted-foreground"><Percent className="h-3 w-3" /> Comissão</span>
-                          <span className="text-yellow-500">{formatCurrency(Number(selectedViewSale.commission_value))}</span>
+                          <span className="text-yellow-500">{formatCurrency(saleCommission(selectedViewSale))}</span>
                         </div>
                       )}
                     </div>
@@ -2256,23 +2249,11 @@ const Vendas = () => {
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold flex items-center gap-1">
                 Comissão do Vendedor (%)
-                {userRole === "vendedor" && <span className="ml-1 text-[9px] text-muted-foreground font-normal">(somente admin)</span>}
               </Label>
-              {userRole === "vendedor" ? (
-                <div className="h-10 rounded-md border border-border bg-muted/40 flex items-center px-3 text-sm text-muted-foreground gap-2 cursor-not-allowed">
-                  <Shield className="h-3.5 w-3.5 shrink-0" />
-                  <span>{editForm.commission_percent}% — somente o admin pode alterar</span>
-                </div>
-              ) : (
-                <Input
-                  type="number"
-                  step="0.1"
-                  value={editForm.commission_percent}
-                  onChange={e => setEditForm({ ...editForm, commission_percent: e.target.value })}
-                  placeholder="0"
-                  className="h-10"
-                />
-              )}
+              <div className="h-10 rounded-md border border-border bg-muted/40 flex items-center px-3 text-sm text-muted-foreground gap-2 cursor-not-allowed">
+                <Shield className="h-3.5 w-3.5 shrink-0" />
+                <span>{editForm.commission_percent}% — faixa automática pelo total de celulares do mês</span>
+              </div>
             </div>
 
             <div className="space-y-1.5">

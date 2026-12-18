@@ -410,14 +410,12 @@ const Equipe = () => {
                   <div className="space-y-1.5">
                     <Label className="text-xs font-bold text-foreground">Comissão p/ Vendas (%)</Label>
                     <Input 
-                      type="number" 
-                      step="0.1" 
-                      min="0" 
-                      max="100" 
-                      value={editSalesCommission} 
-                      onChange={e => setEditSalesCommission(e.target.value)} 
+                      type="text" 
+                      value="Automática por faixa" 
+                      disabled 
                       className="h-10 bg-background" 
                     />
+                    <p className="text-[10px] text-muted-foreground leading-tight">Celulares no mês: &lt;5 = 0% · 5–74 = 10% · 75–84 = 12% · 85+ = 14%, sobre o lucro de todas as vendas do mês. Vale para todos que vendem.</p>
                   </div>
                   <div className="space-y-1.5">
                     <Label className="text-xs font-bold text-foreground">Comissão p/ Serviços (%)</Label>
@@ -440,7 +438,8 @@ const Equipe = () => {
                     <Label htmlFor="comm-on-sales" className="text-xs font-medium cursor-pointer">Recebe comissão de Vendas</Label>
                     <Switch
                       id="comm-on-sales"
-                      checked={selectedMember.commission_on_sales ?? true}
+                      disabled
+                      checked={true}
                       onCheckedChange={(v) => {
                         setSelectedMember(prev => prev ? { ...prev, commission_on_sales: v } : null);
                       }}
