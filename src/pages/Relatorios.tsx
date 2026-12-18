@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
@@ -19,6 +19,7 @@ import {
 import { toast } from "sonner";
 import { gerarNotaFiscalInterna, type NotaFiscalData } from "@/utils/notaFiscalInterna";
 import { logAction } from "@/utils/auditLogger";
+import { computeCommissions, fetchCommissionSales, monthBounds, monthKey, sellerMonthKey } from "@/lib/commission";
 
 const formatCurrency = (v: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(v);
@@ -142,7 +143,8 @@ const Relatorios = () => {
     }
   }, [activeStoreId, userRole]);
 
-  const profileMap = new Map(profiles.map(p => [p.user_id, p.display_name ?? p.user_id]));
+  // useMemo: um Map novo a cada render fazia fetchRanking/fetchOS mudarem e refazerem a busca em loop
+  const profileMap = useMemo(() => new Map(profiles.map(p => [p.user_id, p.display_name ?? p.user_id])), [profiles]);
   const storeMap = new Map(stores.map(s => [s.id, s]));
 
   // ── DRE ──────────────────────────────────────────────────────────────────
@@ -272,14 +274,28 @@ const Relatorios = () => {
     const products = productsRes.data ?? [];
     const os = ((osRes.data ?? []) as any[]).filter(o => effectiveStoreId === "all" || o.store_id === effectiveStoreId);
     const productMap = new Map(products.map((p: any) => [p.id, p]));
+    // Comissão por faixa mensal: a faixa depende de TODOS os celulares do vendedor no mês (todas as lojas),
+    // mesmo que o período filtrado ou a loja cubram só parte do mês.
+    let commissionResult = computeCommissions([]);
+    try {
+      commissionResult = computeCommissions(await fetchCommissionSales(monthBounds(new Date(start)).start, monthBounds(new Date(end)).end));
+    } catch (e) { console.error("Erro ao calcular comissões", e); toast.error("Não foi possível calcular as comissões por faixa."); }
+    const lastMonth = monthKey(new Date(end));
     const stats: Record<string, any> = {};
-    const ensure = (uid: string) => { if (!stats[uid]) stats[uid] = { uid, nome: profileMap.get(uid) ?? "Usuário", totalVendas: 0, qtdVendas: 0, lucro: 0, comissoes: 0, osEntregues: 0 }; };
-    sales.forEach((s: any) => { ensure(s.created_by); stats[s.created_by].totalVendas += Number(s.sale_price); stats[s.created_by].qtdVendas++; const p: any = productMap.get(s.product_id); stats[s.created_by].lucro += Number(s.sale_price) - Number(p?.cost_price || 0); stats[s.created_by].comissoes += Number(s.commission_value || 0); });
+    const ensure = (uid: string) => { if (!stats[uid]) stats[uid] = { uid, nome: profileMap.get(uid) ?? "Usuário", totalVendas: 0, qtdVendas: 0, lucro: 0, comissoes: 0, osEntregues: 0, qtdMes: 0, faixa: 0 }; };
+    sales.forEach((s: any) => {
+      const uid = s.created_by; const seller = s.seller_id ?? s.created_by;
+      ensure(uid); stats[uid].totalVendas += Number(s.sale_price); stats[uid].qtdVendas++;
+      const p: any = productMap.get(s.product_id); stats[uid].lucro += Number(s.sale_price) - Number(p?.cost_price || 0);
+      stats[uid].comissoes += commissionResult.bySale.get(s.id)?.value ?? 0;
+      const last = commissionResult.bySellerMonth.get(sellerMonthKey(seller, lastMonth));
+      if (last) { stats[uid].qtdMes = last.count; stats[uid].faixa = last.percent; }
+    });
     os.forEach((o: any) => { const uid = o.technician_id || o.created_by; ensure(uid); stats[uid].osEntregues++; });
     const sorted = Object.values(stats).sort((a, b) => b.totalVendas - a.totalVendas);
     setRanking(sorted);
-    setComissoes(sorted.filter(s => s.comissoes > 0).sort((a, b) => b.comissoes - a.comissoes));
-  }, [rankPeriod, storeId, rankCustomStart, rankCustomEnd, profileMap]);
+    setComissoes(sorted.filter(s => s.qtdVendas > 0).sort((a, b) => b.comissoes - a.comissoes));
+  }, [rankPeriod, storeId, rankCustomStart, rankCustomEnd, profileMap, userRole, activeStoreId]);
 
   useEffect(() => { if (tab === "dre") fetchDRE(); }, [tab, fetchDRE]);
   useEffect(() => { if (tab === "vendas") fetchVendas(); }, [tab, fetchVendas]);
@@ -945,7 +961,7 @@ const filterProps = { period, setPeriod, storeId, setStoreId, stores, customStar
                 </div>
               )}
             </div>
-            <Button size="sm" variant="outline" className="gap-1.5 h-9" onClick={() => exportCSV(comissoes.map((c, i) => ({ posicao: i + 1, vendedor: c.nome, vendas: c.qtdVendas, total_vendido: formatCurrency(c.totalVendas), lucro: formatCurrency(c.lucro), comissao: formatCurrency(c.comissoes) })), "comissoes.csv")}>
+            <Button size="sm" variant="outline" className="gap-1.5 h-9" onClick={() => exportCSV(comissoes.map((c, i) => ({ posicao: i + 1, vendedor: c.nome, vendas: c.qtdVendas, total_vendido: formatCurrency(c.totalVendas), lucro: formatCurrency(c.lucro), comissao: formatCurrency(c.comissoes), celulares_no_mes: c.qtdMes, faixa: `${c.faixa}%` })), "comissoes.csv")}>
               <Download className="h-3.5 w-3.5" /> CSV
             </Button>
           </div>
@@ -956,7 +972,7 @@ const filterProps = { period, setPeriod, storeId, setStoreId, stores, customStar
             </CardContent></Card>
             <Card className="border-border/50"><CardContent className="p-4">
               <p className="text-[11px] text-muted-foreground uppercase tracking-wide">Vendedores c/ Comissão</p>
-              <p className="font-display text-xl font-bold mt-1">{comissoes.length}</p>
+              <p className="font-display text-xl font-bold mt-1">{comissoes.filter(c => c.comissoes > 0).length}</p>
             </CardContent></Card>
           </div>
           <Card className="border-border/50">
@@ -970,6 +986,7 @@ const filterProps = { period, setPeriod, storeId, setStoreId, stores, customStar
                         <div className="flex items-center gap-2"><RankBadge pos={i + 1} /><p className="font-semibold">{v.nome}</p></div>
                         <Badge className="bg-yellow-500/15 text-yellow-500 border-yellow-500/30 font-bold">{formatCurrency(v.comissoes)}</Badge>
                       </div>
+                      <p className="text-[11px] text-muted-foreground">Celulares no mês: <span className="font-bold text-foreground">{v.qtdMes}</span> · Faixa: <span className="font-bold text-foreground">{v.faixa}%</span> sobre o lucro de todas as vendas do mês</p>
                       <div className="grid grid-cols-3 gap-3 text-xs">
                         <div className="rounded bg-muted/50 p-2 text-center"><p className="text-muted-foreground">Vendas</p><p className="font-bold">{v.qtdVendas}</p></div>
                         <div className="rounded bg-muted/50 p-2 text-center"><p className="text-muted-foreground">Total Vendido</p><p className="font-bold text-primary">{formatCurrency(v.totalVendas)}</p></div>
@@ -987,7 +1004,7 @@ const filterProps = { period, setPeriod, storeId, setStoreId, stores, customStar
                     </div>
                   ))}
                 </div>
-              ) : <p className="text-xs text-muted-foreground text-center py-8">Nenhuma comissão no período</p>}
+              ) : <p className="text-xs text-muted-foreground text-center py-8">Nenhuma venda no período</p>}
             </CardContent>
           </Card>
         </TabsContent>
