@@ -59,7 +59,7 @@ export type SellerMonth = {
 };
 
 export type CommissionResult = {
-  /** Comissão atribuída a cada venda (lucro da venda × % da faixa do mês). */
+  /** Comissão atribuída a cada venda (lucro da venda × % da faixa do mês; 0 se o mês não rendeu comissão). */
   bySale: Map<string, { percent: number; value: number }>;
   bySellerMonth: Map<string, SellerMonth>; // chave `${seller}|${month}`
 };
@@ -83,8 +83,10 @@ export function computeCommissions(sales: CommissionSale[]): CommissionResult {
     const count = group.length;
     const percent = commissionPercentForCount(count);
     const profit = group.reduce((acc, s) => acc + s.profit, 0);
-    bySellerMonth.set(k, { seller, month, count, percent, profit, commission: Math.max(0, (profit * percent) / 100) });
-    for (const s of group) bySale.set(s.id, { percent, value: (s.profit * percent) / 100 });
+    const commission = Math.max(0, (profit * percent) / 100);
+    bySellerMonth.set(k, { seller, month, count, percent, profit, commission });
+    // Mês sem lucro total não paga nada: nenhuma venda individual mostra comissão
+    for (const s of group) bySale.set(s.id, { percent, value: commission > 0 ? (s.profit * percent) / 100 : 0 });
   });
 
   return { bySale, bySellerMonth };

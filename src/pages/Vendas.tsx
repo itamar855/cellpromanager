@@ -351,8 +351,6 @@ const Vendas = () => {
   const updateCartPrice = (id: string, price: number) => setCart(p => p.map(i => i.acc.id === id ? { ...i, price } : i));
   const filteredAcc = accessories.filter(a => a.name.toLowerCase().includes(accSearch.toLowerCase()) || (a.brand && a.brand.toLowerCase().includes(accSearch.toLowerCase())));
 
-  // Guarda comissão carregada do usuário atual
-
   const resetForm = () => {
     setForm({ product_id: "", sale_price: "", has_trade_in: false, trade_in_device_name: "", trade_in_device_brand: "iPhone", trade_in_device_model: "", trade_in_device_imei: "", trade_in_value: "", payment_cash: "", payment_card: "", payment_pix: "", notes: "", commission_percent: "0", discount: "0", warranty_days: "90", installments: "1", destination_account_id: "", retro_date: "" });
     clearCustomer();
@@ -651,10 +649,6 @@ const Vendas = () => {
     setEditSale(sale);
     setEditSaleCustomerId(sale.customer_id || "manual");
     const product = products.find(p => p.id === sale.product_id);
-    const cost = product ? Number(product.cost_price) : 0;
-    const salePriceAfterDiscount = Number(sale.sale_price) - (Number(sale.discount) || 0);
-    const profit = salePriceAfterDiscount - cost;
-    
     const commPercent = String(commissionResult.bySale.get(sale.id)?.percent ?? 0);
 
     setEditForm({

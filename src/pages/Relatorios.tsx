@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAuth } from "@/contexts/AuthContext";
@@ -143,7 +143,8 @@ const Relatorios = () => {
     }
   }, [activeStoreId, userRole]);
 
-  const profileMap = new Map(profiles.map(p => [p.user_id, p.display_name ?? p.user_id]));
+  // useMemo: um Map novo a cada render fazia fetchRanking/fetchOS mudarem e refazerem a busca em loop
+  const profileMap = useMemo(() => new Map(profiles.map(p => [p.user_id, p.display_name ?? p.user_id])), [profiles]);
   const storeMap = new Map(stores.map(s => [s.id, s]));
 
   // ── DRE ──────────────────────────────────────────────────────────────────
@@ -286,8 +287,7 @@ const Relatorios = () => {
       const uid = s.created_by; const seller = s.seller_id ?? s.created_by;
       ensure(uid); stats[uid].totalVendas += Number(s.sale_price); stats[uid].qtdVendas++;
       const p: any = productMap.get(s.product_id); stats[uid].lucro += Number(s.sale_price) - Number(p?.cost_price || 0);
-      const sm = commissionResult.bySellerMonth.get(sellerMonthKey(seller, monthKey(s.created_at)));
-      if (sm && sm.commission > 0) stats[uid].comissoes += commissionResult.bySale.get(s.id)?.value ?? 0;
+      stats[uid].comissoes += commissionResult.bySale.get(s.id)?.value ?? 0;
       const last = commissionResult.bySellerMonth.get(sellerMonthKey(seller, lastMonth));
       if (last) { stats[uid].qtdMes = last.count; stats[uid].faixa = last.percent; }
     });
@@ -295,7 +295,7 @@ const Relatorios = () => {
     const sorted = Object.values(stats).sort((a, b) => b.totalVendas - a.totalVendas);
     setRanking(sorted);
     setComissoes(sorted.filter(s => s.qtdVendas > 0).sort((a, b) => b.comissoes - a.comissoes));
-  }, [rankPeriod, storeId, rankCustomStart, rankCustomEnd, profileMap]);
+  }, [rankPeriod, storeId, rankCustomStart, rankCustomEnd, profileMap, userRole, activeStoreId]);
 
   useEffect(() => { if (tab === "dre") fetchDRE(); }, [tab, fetchDRE]);
   useEffect(() => { if (tab === "vendas") fetchVendas(); }, [tab, fetchVendas]);
